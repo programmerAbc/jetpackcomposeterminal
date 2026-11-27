@@ -1,45 +1,38 @@
 ## Completed
-- **全面切换为纯 JNI + `DirectByteBuffer` 零拷贝架构，100% 移除 JNA（`jna` + `jna-platform`）并消除全部热路径隐式 `malloc`/`free`**：
-  - `native/jni/conpty_jni.c`：纯 Win32 C 实现 ConPTY + Job Object 进程树回收与防死锁关闭；优先通过 `GetModuleHandleW(L"conpty.dll")` 加载微软官方稳定版 **`Microsoft.Windows.Console.ConPTY 1.25.261109001`（`conpty.dll` + `OpenConsole.exe`）** 绕过系统旧版 `conhost.exe` 42 MB/s 瓶颈（不可用时自动回退 `kernel32`）；输出管道缓冲 **256 KB**（输入 **64 KB**）；新增 `nativeReadDirect`（`GetDirectBufferAddress` 直接 `ReadFile`，零 `malloc`、零拷贝）；
-  - `native/jni/ghostty_jni.c` + `GhosttyTerminalEngine.kt` + `TerminalView.kt`：补齐空行/短行尾格零填充、精确 `(expectedCols, expectedRows)` 尺寸变化校验与 **`DEC 2026` 同步刷新暂缓提交（80ms 超时兜底）**，防止 TUI 批量清屏重绘产生残影与闪烁；
-  - `src/main/kotlin/com/winterm/nativebridge/NativeLoader.kt`：将 `OpenConsole.exe`、`conpty.dll`、`ghostty-vt.dll`、`winterm_native.dll` 解压到同一临时目录并按依赖顺序加载；
-  - `native/jni/ghostty_jni.c`：直接 `#include <ghostty/vt.h>` 链接官方 `ghostty-vt.lib`；新增 `nativeVtWriteDirect`（`GetDirectBufferAddress` 直接送入 `ghostty_terminal_vt_write`，零 `malloc`、零拷贝）；将 `nativeEndUpdateAndReadDirty` 升级为 `nativeEndUpdateAndReadDirtyDirect`，把 6 组 `Get*ArrayElements`/`Release*ArrayElements` 全部替换为 `DirectByteBuffer` + `GetDirectBufferAddress`（彻底消除每帧 ~105 KB 隐藏 `malloc`/`memcpy`/`free`）；
-  - `native/jni/build_jni.bat`：通过 `E:\devtools\VSBuildTools` MSVC x64 零警告编译产出 `src/main/resources/win32-x86-64/winterm_native.dll`；
-  - `src/main/kotlin/com/winterm/ui/TerminalView.kt` + `GhosttyTerminalEngine.kt` + `FileDropFormatter.kt`：新增 **智能 `Ctrl+C` / `Ctrl+V` 与智能右键**（有选区时 `Ctrl+C` / 右键复制并清除选区，无选区时 `Ctrl+C` 发 `SIGINT`、右键与 `Ctrl+V` 直接粘贴）、**增强 `Ctrl+鼠标左键` 打开链接**（支持跨行软折行长 URL、`www.` 自动补全 `https://`、按住 `Ctrl` 悬停手型光标、`rundll32` 兜底打开浏览器）与 **文件/文件夹拖拽自动输入绝对路径**。
-  - `src/main/kotlin/com/winterm/ui/AppSettings.kt` + `SettingsPanel.kt` + `MainWindow.kt` + `FontManager.kt` + `ConPtyProcess.kt`：新增 **外观设置面板（`⚙` / `Ctrl+,`）**，支持切换主题、修改背景色（8 种预设 + 自定义 `#RRGGBB` + 恢复默认）、动态全量扫描本机已安装的等宽字体（含 `Maple Mono NL NF CN` 等带中文编程字体，可滚动列表 + 自定义字体名）、调节文字大小（`10~28px`），所有配置自动持久化至 `~/.winterm-compose/settings.properties`；修复 `ConPtyProcess.defaultShellCommand()` 使用 `Files.exists` 识别 WindowsApps 重解析点，默认优先启动 **PowerShell 7 (`pwsh.exe`)**。
-  - `ConPtyProcess.kt` / `TerminalSession.kt` / `GhosttyTerminalEngine.kt`：实现 `ConPTY ReadFile` → `DirectByteBuffer(128KB)` → `libghostty-vt` 全链路零拷贝，以及渲染帧快照 6 组 `DirectByteBuffer` 复用。
+- **`WinTerm Compose v1.0.0` 技术验证原型定版并提交 Git 仓库（`main` 分支 + `v1.0.0` 标签）**：
+  - **I/O 层（`conpty_jni.c` + `NativeLoader.kt` + `ConPtyProcess.kt`）**：纯 Win32 C JNI + 微软官方稳定版 `Microsoft.Windows.Console.ConPTY 1.25.261109001`（`conpty.dll` + `OpenConsole.exe`）+ 256 KB 输出管道 + 128 KB `DirectByteBuffer` 零拷贝读流 + Job Object 进程树回收 + 默认优先启动 PowerShell 7（`pwsh.exe`）。
+  - **内核层（`ghostty_jni.c` + `GhosttyTerminalEngine.kt`）**：官方 `libghostty-vt 1.0.2`（Zig 原生 DLL）+ 零拷贝 `DirectByteBuffer` JNI（热路径零 `malloc`/`free`、零 JNA、零 `*Critical`）+ 两阶段最小持锁同步 + `DEC 2026` 同步输出帧暂缓（80 ms 兜底）+ 空行/短行尾格零填充。
+  - **渲染与桌面层（`FontManager.kt` + `RowRenderCache.kt` + `VectorGlyphs.kt` + `TerminalRenderer.kt` + `TerminalView.kt` + `MainWindow.kt` + `SettingsPanel.kt` + `AppSettings.kt`）**：
+    - Skia DirectWrite 亚像素抗锯齿 + 物理像素 DPI 对齐 + 256 行 LRU `TextBlob` 缓存 + 矢量方块/制表符；
+    - 多标签页、右侧可拖拽滚动条、历史搜索（`Ctrl+Shift+F`）、中文 IME 光标跟随与内联 Preedit；
+    - 智能 `Ctrl+C` / `Ctrl+V`（含剪贴板图片透传 `0x16` 给 Claude Code）、智能右键复制/粘贴、增强 `Ctrl+鼠标左键` 打开链接（支持折行长 URL 与手型光标）、文件/文件夹拖拽自动输入绝对路径；
+    - 外观设置面板（`⚙` / `Ctrl+,`）：3 套主题、背景色预设与 `#RRGGBB` 自定义、动态全量扫描本机等宽字体（含 `Maple Mono NL NF CN`）、字号调节与 `~/.winterm-compose/settings.properties` 持久化。
+  - **压测演示工具（`tools/pelican_bike_3d.c`）**：纯 C 24-bit TrueColor 3D 鹈鹕骑单车实时软光栅演示。
+  - **5 份项目知识文档全部定版并面向后续项目复用整理完毕**：`docs/spec.md`、`docs/architecture.md`（含完整复用与嵌入指南）、`plans.md`、`lessons.md`、`handoff.md`。
 
 ## In Progress
-- 无（全量测试、ProGuard 7.6.1 与 `:createReleaseDistributable` 已全部通过）。
+- 无（`v1.0.0` 技术验证阶段已圆满收官）。
 
 ## Next Steps
-- 在已启动的 `WinTermCompose.exe` 中运行 `.\tools\pelican_bike_3d.exe` 体验实时 3D 鹈鹕骑单车 24-bit TrueColor 高帧率演示。
+- 在后续目标项目中按 [docs/architecture.md](docs/architecture.md) 第 4 节「Reuse & Embedding Guide」抽离 `:winterm-embed` 子模块（含 `win32-x86-64` 4 个原生库、`NativeLoader`、`pty`、`core.ghostty`、`render`、`input`、`TerminalSession`、`TerminalView`）直接嵌入使用。
+- 如需推送本仓库至远端：`git remote add origin <url> && git push -u origin main --tags`。
 
 ## Risks
-- 后续修改 `native/jni/*.c` 后需重新运行 `native\jni\build_jni.bat` 刷新 `src/main/resources/win32-x86-64/winterm_native.dll`。
+- 修改 `native/jni/*.c` 后需运行 `cmd.exe /c native\jni\build_jni.bat`（依赖 MSVC x64 BuildTools）刷新 `src/main/resources/win32-x86-64/winterm_native.dll`。
+- 后续宿主项目若启用 ProGuard/R8，务必合入根目录 `proguard-rules.pro` 中的 JNI 与 C 回调保留规则。
 
 ## Changed Files
-- `native/jni/conpty_jni.c`
-- `native/jni/ghostty_jni.c`
-- `native/jni/build_jni.bat`
-- `src/main/resources/win32-x86-64/winterm_native.dll`
-- `src/main/kotlin/com/winterm/nativebridge/NativeLoader.kt`
-- `src/main/kotlin/com/winterm/pty/ConPtyNative.kt`
-- `src/main/kotlin/com/winterm/pty/ConPtyProcess.kt`
-- `src/main/kotlin/com/winterm/ui/TerminalSession.kt`
-- `src/main/kotlin/com/winterm/core/ghostty/GhosttyNative.kt`
-- `src/main/kotlin/com/winterm/core/ghostty/GhosttyTerminalEngine.kt`
-- `src/test/kotlin/com/winterm/core/ghostty/GhosttyTerminalEngineTest.kt`
-- `gradle/libs.versions.toml`, `build.gradle.kts`, `proguard-rules.pro`
-- 删除：`Win32ConPty.kt`, `GhosttyVtLib.kt`
-- `docs/architecture.md`, `lessons.md`, `handoff.md`
+- 全量已纳入 Git `main` 分支（标签 `v1.0.0`），核心文档：`docs/spec.md`、`docs/architecture.md`、`plans.md`、`lessons.md`、`handoff.md`。
 
 ## Verification
 - `cmd.exe /c native\jni\build_jni.bat`：**通过**（MSVC x64 零警告产出 `winterm_native.dll`）。
 - `.\gradlew.bat test --rerun-tasks --tests com.winterm.core.ghostty.GhosttyTerminalEngineTest --info`：**通过**：
-  - **`libghostty-vt 1.0.2` 零拷贝 `DirectByteBuffer` JNI 端到端吞吐**：**`442.4 MB/s`**（30 MB 彩色流耗时 `0.068 s`，较旧 JNI `323.5 MB/s` 提升 **+36.8%**，较 JNA `376.3 MB/s` 提升 **+17.6%**）
-  - **纯 JNI 零拷贝 50×150 全屏 7,500 格全脏单次批量读取**：**`P50 = 0.152 ms` / `P95 = 0.249 ms`**
-- `.\gradlew.bat test proguardReleaseJars`：**通过**（全量测试 + ProGuard 7.6.1 字节码优化全绿）。
+  - **`libghostty-vt 1.0.2` 零拷贝 `DirectByteBuffer` JNI 30 MB 彩色流端到端吞吐**：**`442.4 MB/s`**（`0.068 s`）
+  - **50×150 全屏 7,500 格全脏单次 JNI 批量读取**：**`P50 = 0.152 ms` / `P95 = 0.249 ms`**
+  - **`OpenConsole.exe` 真实 Ink `eraseLines` 清屏集成测试**：**通过**（零残影）
+- `.\gradlew.bat test proguardReleaseJars`：**通过**（全量 39 个测试 + ProGuard 7.6.1 全绿）。
+- `.\gradlew.bat createReleaseDistributable`：**通过**（产出独立 `WinTermCompose.exe`）。
+- 实机 3D 真彩色压测（`pelican_bike_3d.exe`，`180×86px`）：**`431.6 FPS / 2.4 ms / 66.3 MB/s`**（对比 Windows Terminal `67.2 MB/s`、`xterm.js` `35.3 MB/s`）；实机验证 `Claude Code` 与 `agy` CLI 均正常。
 
 ## Resume Context
-项目已全面升级为纯 JNI + `DirectByteBuffer` 全链路零拷贝、热路径零 `malloc`/`free`（`winterm_native.dll` + `ghostty-vt.dll` + Skia GPU + 分代 ZGC），30 MB 吞吐达 `442.4 MB/s`，全屏 7,500 格全脏读取 `P50 = 0.152 ms`。
+本项目（`WinTerm Compose v1.0.0`）已完成 Windows 11 高性能终端全链路技术验证并定版入库。后续要在其他项目中复用时，直接阅读 `docs/architecture.md` 第 4 节「Reuse & Embedding Guide」与 `lessons.md` 即可零踩坑接入。
