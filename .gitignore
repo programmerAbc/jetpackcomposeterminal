@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+build/
+.idea/
+*.iml
+local.properties
+.DS_Store
+Thumbs.db
+*.obj
+src/main/resources/win32-x86-64/*.exp
+src/main/resources/win32-x86-64/*.lib
+native/conpty/
+tools/*.exe
